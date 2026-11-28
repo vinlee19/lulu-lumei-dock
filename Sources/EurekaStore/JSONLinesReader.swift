@@ -87,17 +87,62 @@ public enum JSONLinesReader {
 /// soon as a slice saves no progress, so a scanner that returns early can never spin.
 public enum ScanSlices {
     /// `stateKey` is the scan_files key the scanner saves its offset under (the transcript path,
-    /// or `audit://<path>` for the audit scanners)
+    /// or `audit://<path>` for the audit scanners). With a `budget`, the loop stops after the
+    /// slice that used it up; the offset of every finished slice is already saved, so the next
+    /// round resumes there.
     public static func drain(
-        stateKey: String, store: EurekaStore, hasMore: () -> Bool, scan: () throws -> Int
+        stateKey: String, store: EurekaStore, budget: ScanBudget? = nil,
+        hasMore: () -> Bool, scan: () throws -> Int
     ) throws -> Int {
         var total = 0
         while true {
             let before = try store.scanState.fileState(path: stateKey)?.offset
             total += try autoreleasepool { try scan() }
-            guard hasMore() else { return total }
+            let more = hasMore()
+            guard more || budget != nil else { return total }
             let after = try store.scanState.fileState(path: stateKey)?.offset
-            guard let after, after != before else { return total }
+            let progressed = after != nil && after != before
+            if progressed { budget?.noteProgress() }
+            guard more, progressed else { return total }
+            if let budget, budget.isSpent {
+                budget.markCut()
+                return total
+            }
         }
+    }
+}
+
+/// Time allowance for one scan round, so a backlog (a first launch over years of history) is
+/// worked through a little per round instead of in one pass that holds the scanner's queue.
+///
+/// Checked only between slices and between files, and only after the round has read something:
+/// at least one slice always finishes, so every round makes progress however small the allowance.
+/// `wasCut` tells the caller that work was left for the next round.
+public final class ScanBudget {
+    private let deadline: UInt64
+    private var progressed = false
+    public private(set) var wasCut = false
+
+    public init(seconds: TimeInterval) {
+        deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(0, seconds) * 1e9)
+    }
+
+    /// The allowance is used up and this round has already moved some file forward
+    public var isSpent: Bool {
+        progressed && DispatchTime.now().uptimeNanoseconds >= deadline
+    }
+
+    /// A slice moved a file's saved offset forward
+    public func noteProgress() { progressed = true }
+
+    /// Records that the round stopped with work left
+    public func markCut() { wasCut = true }
+
+    /// True (and recorded as cut) when the allowance is used up: the check a scanner makes
+    /// before starting the next file
+    public func stopBeforeNextFile() -> Bool {
+        guard isSpent else { return false }
+        wasCut = true
+        return true
     }
 }

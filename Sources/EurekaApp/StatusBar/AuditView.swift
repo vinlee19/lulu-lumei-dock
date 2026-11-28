@@ -355,6 +355,13 @@ struct AuditView: View {
                         .controlSize(.small)
                     }
                 }
+                if service.backfilling {
+                    noticeCard(
+                        icon: "clock.arrow.circlepath", tint: .secondary,
+                        text: L10n.text(
+                            "Still reading older history in the background, newest first. New rows appear here as they come in.",
+                            zhHans: "正在后台补扫更早的历史记录（从最新的开始），新记录会陆续出现在这里。"))
+                }
                 if let error = service.lastError {
                     noticeCard(
                         icon: "exclamationmark.octagon.fill", tint: Theme.failureRed,

@@ -45,11 +45,15 @@ public final class QoderAuditScanner {
     /// Scans the whole tree once (including subagents/); returns the number of audit rows newly
     /// inserted this pass. alertSink receives high-risk alerts.
     @discardableResult
-    public func scanOnce(alertSink: ((RiskAlert) -> Void)? = nil) throws -> Int {
+    public func scanOnce(
+        alertSink: ((RiskAlert) -> Void)? = nil, budget: ScanBudget? = nil
+    ) throws -> Int {
         var inserted = 0
         for file in sessionFiles() {
+            if let budget, budget.stopBeforeNextFile() { break }
             inserted += try ScanSlices.drain(
-                stateKey: "audit://" + file.path, store: store, hasMore: { hasMoreSlices }
+                stateKey: "audit://" + file.path, store: store, budget: budget,
+                hasMore: { hasMoreSlices }
             ) {
                 hasMoreSlices = false
                 return try scanFile(file, alertSink: alertSink)

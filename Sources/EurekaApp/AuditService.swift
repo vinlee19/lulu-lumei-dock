@@ -41,6 +41,9 @@ final class AuditService: ObservableObject {
     @Published private(set) var kindCounts: [ToolKind: Int] = [:]
     /// Audit archive ledger summary (shown in the Settings popover; nil when archiving is off)
     @Published private(set) var archiveStatus: ArchiveStatus?
+    /// History is still being read in the background, a little per round (first launch, a new
+    /// source); the page says so and reloads now and then until it is done
+    @Published private(set) var backfilling = false
 
     struct ArchiveStatus: Equatable {
         /// Days uploaded and matching local data
@@ -81,6 +84,10 @@ final class AuditService: ObservableObject {
     private var lastRuleCheckAt = Date.distantPast
     private var lastAttributionAt = Date.distantPast
     private var attributing = false
+    /// Backlog state of the scan rounds (queue only): see `noteBackfill`
+    private var backfillActive = false
+    private var backfillInserted = 0
+    private var lastBackfillRefreshAt = Date.distantPast
     /// What `analytics` was computed for; recomputed only when the filter, the rows or the rules
     /// change
     private var analyticsKey: String?
@@ -135,13 +142,7 @@ final class AuditService: ObservableObject {
                 self.qwenScanner = QwenAuditScanner(
                     projectsRoot: QwenPaths.projectsRoot(),
                     store: store, pipeline: pipeline)
-                self.scanCodex()
-                self.scanCodeBuddy()
-                self.scanWorkBuddy()
-                self.scanQoder()
-                self.scanCursor()
-                self.scanGrok()
-                self.scanQwen()
+                self.scanRound()
                 self.pruneIfDue()
                 self.reevaluateIfDue()
             } catch {
@@ -154,13 +155,7 @@ final class AuditService: ObservableObject {
         // leeway lets the system coalesce wakeups to save power
         timer.schedule(deadline: .now() + 2, repeating: 2, leeway: .milliseconds(500))
         timer.setEventHandler { [weak self] in
-            self?.scanCodex()
-            self?.scanCodeBuddy()
-            self?.scanWorkBuddy()
-            self?.scanQoder()
-            self?.scanCursor()
-            self?.scanGrok()
-            self?.scanQwen()
+            self?.scanRound()
             self?.pruneIfDue()
             self?.attributeModelsIfDue()
             self?.reloadRulesIfChanged()
@@ -455,80 +450,97 @@ final class AuditService: ObservableObject {
 
     // MARK: - Queue internals
 
-    private func scanCodex() {
-        guard captureEnabled, let scanner = codexScanner else { return }
-        HealthRegistry.shared.beat(Self.codexHealthName)
+    /// Scan time each source gets per round. A first launch can meet a gigabyte of history (46 s
+    /// for one Codex install in one pass); read in one go it held this queue, so the page could
+    /// not load and live hook events and their alerts waited behind it. Now the backlog is read a
+    /// little per 2-second round, newest Codex sessions first, and everything else gets the queue
+    /// in between. One slice always finishes, so a round can run past this.
+    static let scanBudgetPerRound: TimeInterval = 0.25
+
+    /// One budgeted pass over every scanner
+    private func scanRound() {
+        guard captureEnabled else { return }
+        let sink: (RiskAlert) -> Void = { [weak self] alert in self?.emit(alert) }
+        var results: [(inserted: Int, cut: Bool)] = []
+        if let scanner = codexScanner {
+            results.append(scan(Self.codexHealthName) {
+                try scanner.scanOnce(alertSink: sink, budget: $0)
+            })
+        }
+        if let scanner = codeBuddyScanner {
+            results.append(scan(Self.codeBuddyHealthName) {
+                try scanner.scanOnce(alertSink: sink, budget: $0)
+            })
+        }
+        if let scanner = workBuddyScanner {
+            results.append(scan(Self.workBuddyHealthName) {
+                try scanner.scanOnce(alertSink: sink, budget: $0)
+            })
+        }
+        if let scanner = qoderScanner {
+            results.append(scan(Self.qoderHealthName) {
+                try scanner.scanOnce(alertSink: sink, budget: $0)
+            })
+        }
+        // Cursor reads a bounded window of recent sessions from its database: no backlog to pace
+        if let scanner = cursorScanner {
+            results.append(scan(Self.cursorHealthName) { _ in
+                try scanner.scanOnce(alertSink: sink)
+            })
+        }
+        if let scanner = grokScanner {
+            results.append(scan(Self.grokHealthName) {
+                try scanner.scanOnce(alertSink: sink, budget: $0)
+            })
+        }
+        if let scanner = qwenScanner {
+            results.append(scan(Self.qwenHealthName) {
+                try scanner.scanOnce(alertSink: sink, budget: $0)
+            })
+        }
+        noteBackfill(
+            inserted: results.reduce(0) { $0 + $1.inserted },
+            cut: results.contains { $0.cut })
+    }
+
+    /// One scanner's pass with its own allowance; `cut` = it stopped with work left
+    private func scan(
+        _ healthName: String, _ run: (ScanBudget) throws -> Int
+    ) -> (inserted: Int, cut: Bool) {
+        HealthRegistry.shared.beat(healthName)
+        let budget = ScanBudget(seconds: Self.scanBudgetPerRound)
         do {
-            let new = try scanner.scanOnce { [weak self] alert in self?.emit(alert) }
-            if new > 0 { HealthRegistry.shared.event(Self.codexHealthName) }
+            let new = try run(budget)
+            if new > 0 { HealthRegistry.shared.event(healthName) }
+            return (new, budget.wasCut)
         } catch {
-            HealthRegistry.shared.failure(Self.codexHealthName, note: "\(error)")
+            HealthRegistry.shared.failure(healthName, note: "\(error)")
+            return (0, false)
         }
     }
 
-    private func scanCodeBuddy() {
-        guard captureEnabled, let scanner = codeBuddyScanner else { return }
-        HealthRegistry.shared.beat(Self.codeBuddyHealthName)
-        do {
-            let new = try scanner.scanOnce { [weak self] alert in self?.emit(alert) }
-            if new > 0 { HealthRegistry.shared.event(Self.codeBuddyHealthName) }
-        } catch {
-            HealthRegistry.shared.failure(Self.codeBuddyHealthName, note: "\(error)")
-        }
-    }
-
-    private func scanWorkBuddy() {
-        guard captureEnabled, let scanner = workBuddyScanner else { return }
-        HealthRegistry.shared.beat(Self.workBuddyHealthName)
-        do {
-            let new = try scanner.scanOnce { [weak self] alert in self?.emit(alert) }
-            if new > 0 { HealthRegistry.shared.event(Self.workBuddyHealthName) }
-        } catch {
-            HealthRegistry.shared.failure(Self.workBuddyHealthName, note: "\(error)")
-        }
-    }
-
-    private func scanQoder() {
-        guard captureEnabled, let scanner = qoderScanner else { return }
-        HealthRegistry.shared.beat(Self.qoderHealthName)
-        do {
-            let new = try scanner.scanOnce { [weak self] alert in self?.emit(alert) }
-            if new > 0 { HealthRegistry.shared.event(Self.qoderHealthName) }
-        } catch {
-            HealthRegistry.shared.failure(Self.qoderHealthName, note: "\(error)")
-        }
-    }
-
-    private func scanCursor() {
-        guard captureEnabled, let scanner = cursorScanner else { return }
-        HealthRegistry.shared.beat(Self.cursorHealthName)
-        do {
-            let new = try scanner.scanOnce { [weak self] alert in self?.emit(alert) }
-            if new > 0 { HealthRegistry.shared.event(Self.cursorHealthName) }
-        } catch {
-            HealthRegistry.shared.failure(Self.cursorHealthName, note: "\(error)")
-        }
-    }
-
-    private func scanGrok() {
-        guard captureEnabled, let scanner = grokScanner else { return }
-        HealthRegistry.shared.beat(Self.grokHealthName)
-        do {
-            let new = try scanner.scanOnce { [weak self] alert in self?.emit(alert) }
-            if new > 0 { HealthRegistry.shared.event(Self.grokHealthName) }
-        } catch {
-            HealthRegistry.shared.failure(Self.grokHealthName, note: "\(error)")
-        }
-    }
-
-    private func scanQwen() {
-        guard captureEnabled, let scanner = qwenScanner else { return }
-        HealthRegistry.shared.beat(Self.qwenHealthName)
-        do {
-            let new = try scanner.scanOnce { [weak self] alert in self?.emit(alert) }
-            if new > 0 { HealthRegistry.shared.event(Self.qwenHealthName) }
-        } catch {
-            HealthRegistry.shared.failure(Self.qwenHealthName, note: "\(error)")
+    /// While a backlog is being read the page shows a note and reloads at most every 10 s with
+    /// what came in; the round that finishes it clears the note and reloads once more
+    private func noteBackfill(inserted: Int, cut: Bool) {
+        if cut {
+            backfillInserted += inserted
+            if !backfillActive {
+                backfillActive = true
+                publish { $0.backfilling = true }
+            }
+            if backfillInserted > 0, Date().timeIntervalSince(lastBackfillRefreshAt) > 10 {
+                lastBackfillRefreshAt = Date()
+                backfillInserted = 0
+                publish { $0.historyRevision += 1 }
+            }
+        } else if backfillActive {
+            backfillActive = false
+            let reload = backfillInserted + inserted > 0
+            backfillInserted = 0
+            publish {
+                $0.backfilling = false
+                if reload { $0.historyRevision += 1 }
+            }
         }
     }
 

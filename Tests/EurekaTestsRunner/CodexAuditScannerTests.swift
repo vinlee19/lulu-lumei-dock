@@ -79,6 +79,38 @@ func codexAuditScannerTests(_ t: TestRunner) {
         try expectEqual(try scanner.scanOnce(), 0, "a fully read .zst must not be read again")
     }
 
+    t.test("预算用完分轮补扫：每轮至少前进一个文件，最新会话先扫，扫完不再标记未完成") {
+        let store = try makeStore()
+        let (root, dayDir) = try makeDayDir()
+        let trail = try String(contentsOf: fixtureURL("codex-rollout-trail.jsonl"), encoding: .utf8)
+        let old = dayDir.appendingPathComponent("rollout-2026-07-01T12-00-00-old.jsonl")
+        let new = dayDir.appendingPathComponent("rollout-2026-07-01T13-00-00-new.jsonl")
+        try trail.replacingOccurrences(of: "fixture-codex-trail-1", with: "session-old")
+            .write(to: old, atomically: true, encoding: .utf8)
+        try trail.replacingOccurrences(of: "fixture-codex-trail-1", with: "session-new")
+            .write(to: new, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: old.path)
+        let scanner = CodexAuditScanner(
+            sessionsRoot: root, store: store, pipeline: AuditPipeline(store: store))
+
+        // An allowance that is already spent still lets one file through
+        let first = ScanBudget(seconds: 0)
+        try expectEqual(try scanner.scanOnce(budget: first), 4)
+        try expect(first.wasCut, "the second file is left for the next round")
+        try expectEqual(
+            Set(try store.audit.recent(limit: 100).map(\.sessionId)), ["session-new"],
+            "the most recently written rollout goes first")
+
+        let second = ScanBudget(seconds: 0)
+        try expectEqual(try scanner.scanOnce(budget: second), 4)
+        try expect(!second.wasCut, "nothing is left once every file is read")
+
+        let idle = ScanBudget(seconds: 0)
+        try expectEqual(try scanner.scanOnce(budget: idle), 0)
+        try expect(!idle.wasCut, "a round with nothing to read is not cut")
+    }
+
     t.test("幂等重扫：offset 已过，+0") {
         let store = try makeStore()
         let (root, dayDir) = try makeDayDir()
