@@ -55,7 +55,7 @@ struct LimitsPanelView: View {
                 // Antigravity reads as one section: its quota card sits right above its switch
                 if let antigravity = service.antigravity {
                     LimitCard(snapshot: antigravity, forecasts: service.forecasts)
-                } else if service.isProbing {
+                } else if service.antigravityQuotaEnabled && service.isProbing {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
                         Text(L10n.text("Getting Antigravity quota from agy /usage…", zhHans: "正在通过 agy /usage 获取 Antigravity 额度…"))
@@ -70,7 +70,7 @@ struct LimitsPanelView: View {
                 }
                 AntigravityOptInRow(settings: settings, service: service)
 
-                Text(L10n.text("Codex/Grok limits come from a local log snapshot (no network). Claude limits come first from Claude Code's own cached answer (~/.claude.json, no request) and fall back to an unofficial API, paced and backing off when rate-limited. Antigravity quotas (agy /usage) and the OpenCode Go allowance (opencode's own server, shown while the opencode service runs; without a Go plan or Console sign-in the card says so) come from each CLI itself and are fetched only when this page opens or you press refresh. WorkBuddy shows the per-model quota its server writes into the session logs (free models only; the credit balance is only in the app). Kimi / Gemini / Qwen / Hermes / CodeBuddy / Qoder / Cursor / Trae have no local limit source (Kimi quota is only on its membership page; Hermes bills through each provider subscription; Cursor quota is only on the website and in the IDE, with no local snapshot; Trae's session database is SQLCipher-encrypted, so no usage can be read locally), so they are not shown.", zhHans: "Codex/Grok 限额来自本地日志快照（零网络请求）；Claude 限额优先读 Claude Code 自己缓存的最近结果（~/.claude.json，零请求），过旧时才走非官方接口，并限速、遇到限流自动退避。Antigravity 额度（agy /usage）与 OpenCode Go 额度（opencode 自己的服务，opencode 后台服务在运行时显示；没订阅或没登录 Console 时卡片会说明）由各自 CLI 提供，只在打开本页或点刷新时获取。WorkBuddy 显示其服务端写进会话日志的按模型额度（仅免费模型有；积分余额只在应用内可见）。Kimi / Gemini / Qwen / Hermes / CodeBuddy / Qoder / Cursor / Trae 无本地限额数据源（Kimi 配额仅官网会员页可见；Hermes 经各 provider 订阅计费；Cursor 配额只在官网与 IDE 内可见，本地不落配额快照；Trae 的会话库经 SQLCipher 加密，本地读不到任何用量），故不显示。"))
+                Text(L10n.text("Codex/Grok limits come from a local log snapshot (no network). Claude limits come first from Claude Code's own cached answer (~/.claude.json, no request) and fall back to an unofficial API, paced and backing off when rate-limited. Antigravity quotas (agy /usage) and the OpenCode Go allowance (opencode's own server, shown while the opencode service runs; without a Go plan or Console sign-in the card says so) come from each CLI itself and are fetched only when this page opens or you press refresh (Antigravity only after you turn it on above). WorkBuddy shows the per-model quota its server writes into the session logs (free models only; the credit balance is only in the app). Kimi / Gemini / Qwen / Hermes / CodeBuddy / Qoder / Cursor / Trae have no local limit source (Kimi quota is only on its membership page; Hermes bills through each provider subscription; Cursor quota is only on the website and in the IDE, with no local snapshot; Trae's session database is SQLCipher-encrypted, so no usage can be read locally), so they are not shown.", zhHans: "Codex/Grok 限额来自本地日志快照（零网络请求）；Claude 限额优先读 Claude Code 自己缓存的最近结果（~/.claude.json，零请求），过旧时才走非官方接口，并限速、遇到限流自动退避。Antigravity 额度（agy /usage）与 OpenCode Go 额度（opencode 自己的服务，opencode 后台服务在运行时显示；没订阅或没登录 Console 时卡片会说明）由各自 CLI 提供，只在打开本页或点刷新时获取（Antigravity 需先在上方打开）。WorkBuddy 显示其服务端写进会话日志的按模型额度（仅免费模型有；积分余额只在应用内可见）。Kimi / Gemini / Qwen / Hermes / CodeBuddy / Qoder / Cursor / Trae 无本地限额数据源（Kimi 配额仅官网会员页可见；Hermes 经各 provider 订阅计费；Cursor 配额只在官网与 IDE 内可见，本地不落配额快照；Trae 的会话库经 SQLCipher 加密，本地读不到任何用量），故不显示。"))
                     .font(Theme.font.themed(10))
                     .foregroundStyle(.tertiary)
             }
@@ -80,27 +80,105 @@ struct LimitsPanelView: View {
     }
 }
 
-/// Antigravity experiment toggle: controls usage scanning (format undocumented, off by default)
+/// Antigravity switches: the agy /usage quota probe (off by default, account risk behind a badge)
+/// and the experimental usage scanning (format undocumented, off by default)
 private struct AntigravityOptInRow: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var service: RateLimitsService
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // A switch like the Claude opt-in below, not the default checkbox it used to be
-            Toggle(L10n.text("Antigravity token usage on the Usage page (experimental)", zhHans: "Antigravity token 用量统计（用量页，实验）"), isOn: $settings.antigravityExperimentalEnabled)
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                // The badge is part of the label so it sits right after the title; the themed
+                // switch style draws its label itself and ignores labelsHidden()
+                Toggle(isOn: $service.antigravityQuotaEnabled) {
+                    HStack(spacing: 6) {
+                        Text(L10n.text("Antigravity quota (agy /usage)", zhHans: "Antigravity 额度（agy /usage）"))
+                        AntigravityRiskBadge()
+                    }
+                }
                 .font(Theme.font.themed(11))
                 .toggleStyle(.themedSwitch)
                 .controlSize(.small)
-                .onChange(of: settings.antigravityExperimentalEnabled) { _, _ in service.refresh() }
-            Text(L10n.text(
-                "Reads unpublished per-call tokens from the Antigravity session database (priced as API-equivalent from public rates) and shows them on the Usage page. The format can change between versions and hides itself when it cannot be parsed. The quota card above does not depend on this switch: it comes from agy's own /usage command, run only when this page opens or you press refresh (at most every 2 minutes).",
-                zhHans: "解析 Antigravity 会话库里未公开的逐次调用 token（按公开价格折算 API 等价费用），结果在用量页。格式随版本可能变化，解析不了时自动隐藏。上方的额度卡片不受这个开关影响：它来自 agy 自带的 /usage 命令，只在打开本页或点刷新时运行（最多 2 分钟一次）。"))
-                .font(Theme.font.themed(9.5))
-                .foregroundStyle(.tertiary)
+                Text(L10n.text(
+                    "Runs agy's own /usage command in the background when this page opens or you press refresh (at most every 2 minutes). Eureka never reads the Antigravity sign-in.",
+                    zhHans: "打开本页或点刷新时在后台运行 agy 自带的 /usage 命令（最多 2 分钟一次）。Eureka 不读取 Antigravity 的登录凭证。"))
+                    .font(Theme.font.themed(9.5))
+                    .foregroundStyle(.tertiary)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                // A switch like the Claude opt-in below, not the default checkbox it used to be
+                Toggle(L10n.text("Antigravity token usage on the Usage page (experimental)", zhHans: "Antigravity token 用量统计（用量页，实验）"), isOn: $settings.antigravityExperimentalEnabled)
+                    .font(Theme.font.themed(11))
+                    .toggleStyle(.themedSwitch)
+                    .controlSize(.small)
+                    .onChange(of: settings.antigravityExperimentalEnabled) { _, _ in service.refresh() }
+                Text(L10n.text(
+                    "Reads unpublished per-call tokens from the Antigravity session database (priced as API-equivalent from public rates) and shows them on the Usage page. The format can change between versions and hides itself when it cannot be parsed. It never runs agy.",
+                    zhHans: "解析 Antigravity 会话库里未公开的逐次调用 token（按公开价格折算 API 等价费用），结果在用量页。格式随版本可能变化，解析不了时自动隐藏。不会运行 agy。"))
+                    .font(Theme.font.themed(9.5))
+                    .foregroundStyle(.tertiary)
+            }
         }
         .padding(Theme.spacing.card)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .dashboardCard()
+    }
+}
+
+/// Small "account risk" badge beside the agy quota switch; a click opens the explanation
+private struct AntigravityRiskBadge: View {
+    @State private var showing = false
+
+    var body: some View {
+        Button { showing.toggle() } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9))
+                Text(L10n.text("Account risk", zhHans: "封号风险"))
+                    .font(Theme.font.themed(9.5, .medium))
+            }
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.orange.opacity(0.14)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(L10n.text("Why this is off by default", zhHans: "为什么默认关闭"))
+        .popover(isPresented: $showing, arrowEdge: .bottom) {
+            AntigravityRiskExplainer()
+        }
+    }
+}
+
+private struct AntigravityRiskExplainer: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.text("Why the Antigravity quota is off by default", zhHans: "为什么 Antigravity 额度默认关闭"))
+                .font(Theme.font.themed(12, .semibold))
+            Text(L10n.text(
+                "Google's Antigravity FAQ says agy -p is meant for direct scripting and CI, and that wrapping agy inside third-party applications \"is not supported under consumer plans\". Eureka is such an application. The Terms (§6) treat using third-party tools to access Antigravity as a breach that can suspend your Antigravity and Gemini CLI accounts, and each account gets one appeal.",
+                zhHans: "Google 的 Antigravity FAQ 写明 agy -p 用于你自己写脚本和 CI，而在第三方应用里包装 agy「在个人订阅下不受支持」，Eureka 就属于这类应用。条款第 6 节把用第三方工具访问 Antigravity 视为违约，可能停用 Antigravity 和 Gemini CLI 账号，每个账号只有一次申诉机会。"))
+            Text(L10n.text(
+                "What Eureka does: it only runs the official agy with /usage. No model turn, no tokens, no conversation, and it never reads the Antigravity sign-in or calls Google itself. That is milder than what the FAQ names as a violation (third-party tools using your Antigravity login), but Google has not said read-only quota checks are allowed.",
+                zhHans: "Eureka 的做法：只运行官方 agy 的 /usage 命令，不跑模型、不耗 token、不产生会话，也不读取 Antigravity 登录凭证、不直接请求 Google。这比 FAQ 点名的违规（第三方工具使用你的 Antigravity 登录）轻，但 Google 没有表态只读额度可以例外。"))
+            Text(L10n.text(
+                "Turn it on only if you accept that risk. Without it, run agy and type /usage in the terminal to see the same numbers.",
+                zhHans: "接受这个风险再打开。不打开的话，在终端运行 agy 并输入 /usage 也能看到同样的数字。"))
+            HStack(spacing: 12) {
+                Link(L10n.text("Antigravity FAQ", zhHans: "Antigravity FAQ"),
+                     destination: URL(string: "https://antigravity.google/docs/faq")!)
+                Link(L10n.text("Terms of Service", zhHans: "服务条款"),
+                     destination: URL(string: "https://antigravity.google/terms")!)
+            }
+            .font(Theme.font.themed(10.5, .medium))
+        }
+        .font(Theme.font.themed(10.5))
+        .foregroundStyle(.primary)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(14)
+        .frame(width: 340, alignment: .leading)
     }
 }
 
