@@ -46,13 +46,18 @@ public final class CodexAuditScanner {
     }
 
     /// Scan every date directory in the whole tree once and return the number of audit rows newly
-    /// inserted this round. alertSink receives high-risk alerts.
+    /// inserted this round. alertSink receives high-risk alerts. With a `budget` the round stops
+    /// once it is used up and the next round carries on from the saved offsets.
     @discardableResult
-    public func scanOnce(alertSink: ((RiskAlert) -> Void)? = nil) throws -> Int {
+    public func scanOnce(
+        alertSink: ((RiskAlert) -> Void)? = nil, budget: ScanBudget? = nil
+    ) throws -> Int {
         var inserted = 0
         for file in rolloutFiles() {
+            if let budget, budget.stopBeforeNextFile() { break }
             inserted += try ScanSlices.drain(
-                stateKey: "audit://" + file.path, store: store, hasMore: { hasMoreSlices }
+                stateKey: "audit://" + file.path, store: store, budget: budget,
+                hasMore: { hasMoreSlices }
             ) {
                 hasMoreSlices = false
                 return try scanFile(file, alertSink: alertSink)
@@ -61,8 +66,12 @@ public final class CodexAuditScanner {
         return inserted
     }
 
+    /// Most recently written first: a budgeted backlog then fills the audit page from the newest
+    /// operations down, and a live session never waits behind years of history
     private func rolloutFiles() -> [URL] {
-        CodexRolloutFiles.enumerate(sessionsRoot: sessionsRoot).map(\.url)
+        CodexRolloutFiles.enumerate(sessionsRoot: sessionsRoot)
+            .sorted { ($0.mtime ?? .distantPast) > ($1.mtime ?? .distantPast) }
+            .map(\.url)
     }
 
     private func scanFile(_ url: URL, alertSink: ((RiskAlert) -> Void)?) throws -> Int {

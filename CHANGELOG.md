@@ -122,6 +122,12 @@ this project uses [Semantic Versioning](https://semver.org/).
   runs `agy /usage` until you turn the quota on in the Antigravity card on the
   Limits page; a small "Account risk" badge beside the switch explains why and
   links to the FAQ and Terms.
+- **The security audit reads old history a little at a time.** On first launch
+  (or when a new agent appears) it used to read every past session in one
+  pass, which on a large Codex history took close to a minute and kept the
+  audit page and live alerts waiting. Each source now gets a quarter of a
+  second per 2-second round, newest Codex sessions first, and the audit page
+  says it is still catching up and fills in as rows arrive.
 - **The audit CSV export masks credentials.** Commands in the exported file have
   tokens and keys replaced, as in the archive; the unmasked export is a separate,
   explicit choice. The file also gains the model, working directory and
