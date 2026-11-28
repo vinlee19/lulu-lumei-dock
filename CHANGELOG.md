@@ -63,6 +63,13 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The security audit no longer re-reads every compressed Codex session
+  forever.** It compared how far it had read (a position in the decompressed
+  text) with the compressed file's size on disk, so each fully read
+  `.jsonl.zst` session looked cut short and was read again from the start
+  every 2 seconds. On a machine with about 400 compressed sessions that kept
+  the app at roughly 40% of a CPU core and kept the audit page waiting behind
+  the scan.
 - **High-risk audit alerts are far less noisy.** Rules used to match anywhere in
   the command text, so `curl … | python3 -c '…'` (parsing a response) raised the
   same red card as `curl … | sh`, `cat /etc/hosts` counted as writing to `/etc`,

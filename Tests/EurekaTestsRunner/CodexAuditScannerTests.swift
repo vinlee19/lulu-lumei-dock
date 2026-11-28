@@ -63,6 +63,22 @@ func codexAuditScannerTests(_ t: TestRunner) {
         try expect(rows.first { $0.tool == "_query-docs" } == nil, "_ 前缀 MCP 代理应跳过")
     }
 
+    t.test("压缩 rollout（.jsonl.zst）扫完不再重读：偏移按解压大小比较") {
+        let store = try makeStore()
+        let (root, dayDir) = try makeDayDir()
+        try FileManager.default.copyItem(
+            at: fixtureURL("zstd/codex-rollout-trail.jsonl.zst"),
+            to: dayDir.appendingPathComponent("rollout-2026-07-01T12-00-00-trail.jsonl.zst"))
+        let scanner = CodexAuditScanner(
+            sessionsRoot: root, store: store, pipeline: AuditPipeline(store: store))
+        try expectEqual(try scanner.scanOnce(), 4)
+        // The saved offset is in decompressed bytes, past the compressed file size. Compared
+        // with the compressed size it looked like a truncated file, so every round read the whole
+        // rollout again; with the rows gone that re-read would insert them a second time.
+        try store.audit.deleteAll()
+        try expectEqual(try scanner.scanOnce(), 0, "a fully read .zst must not be read again")
+    }
+
     t.test("幂等重扫：offset 已过，+0") {
         let store = try makeStore()
         let (root, dayDir) = try makeDayDir()
