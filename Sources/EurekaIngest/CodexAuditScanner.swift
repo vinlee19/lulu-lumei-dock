@@ -68,7 +68,11 @@ public final class CodexAuditScanner {
     private func scanFile(_ url: URL, alertSink: ((RiskAlert) -> Void)?) throws -> Int {
         let path = url.path
         let auditKey = "audit://" + path
-        guard let info = Self.fileInfo(path: path) else { return 0 }
+        // The shared reader's size: for a `.zst` rollout it is the decompressed size, the same unit
+        // as the saved offset. The on-disk size made every fully read compressed rollout look
+        // truncated, so it was read from the start again every round (all 396 local rollouts,
+        // forever, about 40% of a core).
+        guard let info = JSONLinesReader.fileInfo(path: path) else { return 0 }
         let saved = try store.scanState.fileState(path: auditKey)
 
         var offset: UInt64 = 0
@@ -210,13 +214,5 @@ public final class CodexAuditScanner {
         hasher.update(data: line)
         let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         return "synth:" + hex.prefix(32)
-    }
-
-    // MARK: - File info (JSONL reading is the shared EurekaStore.JSONLinesReader)
-
-    private static func fileInfo(path: String) -> (inode: Int64, size: UInt64)? {
-        var info = Darwin.stat()
-        guard lstat(path, &info) == 0 else { return nil }
-        return (Int64(info.st_ino), UInt64(info.st_size))
     }
 }
