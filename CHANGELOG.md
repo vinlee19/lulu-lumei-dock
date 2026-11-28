@@ -6,6 +6,8 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-11-28
+
 ### Added
 
 - **Audit hits can be dealt with.** Mark a risk hit as dealt with from its
@@ -2609,7 +2611,8 @@ this project uses [Semantic Versioning](https://semver.org/).
   gauges, and session / skill / memory / agent management for Claude Code,
   Codex CLI, opencode, Grok, and Antigravity.
 
-[Unreleased]: https://github.com/vinlee19/lulu-lumei-dock/compare/v0.46.0...HEAD
+[Unreleased]: https://github.com/vinlee19/lulu-lumei-dock/compare/v0.47.0...HEAD
+[0.47.0]: https://github.com/vinlee19/lulu-lumei-dock/releases/tag/v0.47.0
 [0.46.0]: https://github.com/vinlee19/lulu-lumei-dock/releases/tag/v0.46.0
 [0.45.0]: https://github.com/vinlee19/lulu-lumei-dock/releases/tag/v0.45.0
 [0.44.0]: https://github.com/vinlee19/lulu-lumei-dock/releases/tag/v0.44.0
