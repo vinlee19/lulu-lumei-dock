@@ -194,6 +194,9 @@ removals are yours and survive re‑extraction. The tab is built around reuse, n
   (~5 s, no model turn; agy fetches them online and never writes them to disk); **OpenCode Go**
   shows its allowance by asking an already-running opencode service (`opencode api`; the daemon is
   never started for it). Both run only when the Limits page opens or is refreshed, never on a timer.
+  The Antigravity card is **off by default**: Google's FAQ says wrapping `agy -p` in third-party
+  apps is not supported on consumer plans and its Terms allow suspending the account, so you turn it
+  on yourself on the Limits page (the "Account risk" badge explains why).
   WorkBuddy shows the per-model quota its server writes into transcripts (free models only).
 - **Claude** is opt‑in (off by default) and uses an unofficial endpoint; any failure hides the whole
   block. Enabling it prompts a one‑time Keychain authorization (choose "Always Allow").
@@ -258,7 +261,7 @@ and a search index of its text. IDE conversations (`~/.gemini/antigravity/conver
 encrypted and get no transcript, so they show prompts and replies only (no tool activity or times)
 and have no usage. `~/.gemini/antigravity-ide` and `~/.gemini/antigravity-backup` are older copies of
 the IDE directory and are not read. Antigravity's weekly / 5-hour quotas are not on disk at all;
-the rate-limit card runs `agy`'s `/usage` to get them.
+the rate-limit card runs `agy`'s `/usage` to get them, once you turn it on.
 Kimi Code has no local rate‑limit snapshot and no global memory / on‑disk agent-definition
 convention, so those columns are skipped for it. Gemini CLI has no local rate-limit snapshot
 or agent-definition convention either; its `~/.gemini/skills` directory is shared with
@@ -429,7 +432,7 @@ All data lives in `~/Library/Application Support/Eureka/`:
 The model price catalogs are fetched once a day from `raw.githubusercontent.com` (jsDelivr as mirror) and
 `models.dev` — plain GETs of public files, no user data — and can be turned off in Settings → Advanced → 模型价格.
 The opt-in "Claude subscription limits" feature sends a Keychain OAuth token to Anthropic. The
-Antigravity and OpenCode Go quota cards run `agy` / `opencode` themselves when you open or refresh the
+Antigravity (opt-in, off by default) and OpenCode Go quota cards run `agy` / `opencode` themselves when you open or refresh the
 Limits page; those tools sign in with their own credentials, which Eureka never reads. The MCP tab
 reads what a server offers — its own description plus the *names, descriptions and parameter names* of its
 tools/prompts/resources, never their bodies — when you click "重新检测", or once when you open that

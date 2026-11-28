@@ -5,8 +5,9 @@ import EurekaUsage
 import Foundation
 
 /// Rate-limit service: Codex / Grok (local log snapshots, zero network) + Claude (opt-in unofficial
-/// API) on a 5-minute timer, plus Antigravity (`agy /usage`) and OpenCode Go (`opencode api`) that
-/// run only on demand - when the Limits page opens or the refresh button is pressed, at most once
+/// API) on a 5-minute timer, plus Antigravity (`agy /usage`, opt-in, off by default) and OpenCode
+/// Go (`opencode api`) that run only on demand - when the Limits page opens or the refresh button is
+/// pressed, at most once
 /// per `onDemandInterval` - because each spawns the user's own CLI. A provider returning nil =
 /// that source's whole block is hidden. Each refresh also persists one percentage sample row
 /// (limit_samples) and linearly extrapolates the "expected to be full at" time; when that falls
@@ -56,6 +57,26 @@ final class RateLimitsService: ObservableObject {
             } else {
                 claude = nil
                 claudeFailureHint = nil
+            }
+        }
+    }
+
+    /// The agy /usage probe is off by default. Google's Antigravity FAQ says wrapping `agy -p`
+    /// inside third-party applications "is not supported under consumer plans", and Terms §6 can
+    /// suspend the account, so the app never spawns agy until the user opts in.
+    @Published var antigravityQuotaEnabled: Bool = UserDefaults.standard.bool(
+        forKey: "antigravityQuotaEnabled"
+    ) {
+        didSet {
+            guard !previewFrozen else { return }
+            UserDefaults.standard.set(antigravityQuotaEnabled, forKey: "antigravityQuotaEnabled")
+            if antigravityQuotaEnabled {
+                // Turning it on is an explicit request: skip the on-demand pacing once
+                lastProbeAt = nil
+                refresh(.manual)
+            } else {
+                antigravity = nil
+                antigravityFailureHint = nil
             }
         }
     }
@@ -148,6 +169,7 @@ final class RateLimitsService: ObservableObject {
         claudeFailureHint = nil
         antigravityFailureHint = nil
         claudeEnabled = claude != nil
+        antigravityQuotaEnabled = antigravity != nil
     }
 
     func refresh(_ trigger: RefreshTrigger = .background) {
@@ -187,18 +209,27 @@ final class RateLimitsService: ObservableObject {
         lastProbeAt = now
         probing = true
         updateBusy()
+        let wantAntigravity = antigravityQuotaEnabled
         Task { [weak self] in
             guard let self else { return }
-            async let antigravity = self.antigravityProvider.snapshot()
+            async let antigravity = wantAntigravity ? self.antigravityProvider.snapshot() : nil
             async let opencodeGo = self.opencodeGoProvider.snapshot()
             let (antigravitySnapshot, opencodeSnapshot) = await (antigravity, opencodeGo)
-            let hint = self.antigravityProvider.lastFailure
+            let hint = wantAntigravity ? self.antigravityProvider.lastFailure : nil
             await MainActor.run {
-                self.antigravity = antigravitySnapshot
+                // Switched off while agy was running: drop its late answer
+                let keep = wantAntigravity && self.antigravityQuotaEnabled
+                self.antigravity = keep ? antigravitySnapshot : nil
                 self.opencodeGo = opencodeSnapshot
-                self.antigravityFailureHint = hint
+                self.antigravityFailureHint = keep ? hint : nil
                 self.probing = false
                 self.updateBusy()
+                // Switched on while a probe without agy was running: run agy now, not on the
+                // next page open
+                if !wantAntigravity && self.antigravityQuotaEnabled {
+                    self.lastProbeAt = nil
+                    self.probeOnDemand()
+                }
             }
         }
     }

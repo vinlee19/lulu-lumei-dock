@@ -109,6 +109,12 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **The Antigravity quota card is off by default.** Google's Antigravity FAQ
+  says wrapping `agy -p` inside third-party applications is not supported on
+  consumer plans, and its Terms allow suspending the account. Eureka no longer
+  runs `agy /usage` until you turn the quota on in the Antigravity card on the
+  Limits page; a small "Account risk" badge beside the switch explains why and
+  links to the FAQ and Terms.
 - **The audit CSV export masks credentials.** Commands in the exported file have
   tokens and keys replaced, as in the archive; the unmasked export is a separate,
   explicit choice. The file also gains the model, working directory and
