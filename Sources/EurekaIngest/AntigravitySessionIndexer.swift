@@ -1,14 +1,16 @@
 import Foundation
 import EurekaKit
 
-/// Antigravity session index: one session per conversation file, `<uuid>.db` under the CLI's
-/// `~/.gemini/antigravity-cli/conversations` and `<uuid>.{pb,db}` under the IDE's
+/// Antigravity session index: one session per top-level conversation file, `<uuid>.db` under the
+/// CLI's `~/.gemini/antigravity-cli/conversations` and `<uuid>.{pb,db}` under the IDE's
 /// `~/.gemini/antigravity/conversations`.
 ///
-/// The file gives id, time (mtime of the file and its -wal) and size. When a catalog is passed,
-/// Antigravity's own summary databases add the title (else the first prompt) and workspace, and
-/// move the activity time forward when a conversation was summarized after its last write; the CLI
-/// `.db` bytes are still raw-scanned for the workspace when the catalog doesn't have it.
+/// The file gives id, time (mtime of the file and its non-empty -wal) and size. When a catalog is
+/// passed, Antigravity's own summary databases add the title (else the first prompt) and
+/// workspace, move the activity time forward when a conversation was summarized after its last
+/// write, and filter out spawned subagent conversations (`parent_conversation_id` /
+/// `nesting_depth > 0`); the CLI `.db` bytes are still raw-scanned for the workspace when the
+/// catalog doesn't have it.
 public enum AntigravitySessionIndexer {
     public static func index(
         conversationsRoot: URL = AntigravityPaths.conversationsRoot(),
@@ -30,6 +32,10 @@ public enum AntigravitySessionIndexer {
                 guard !seen.contains(id), let fileMtime = AntigravityPaths.newestMtime(dbURL: file)
                 else { continue }
                 let summary = summaries[id]
+                // Top-level sessions only: child conversations (browser, research, image-generator,
+                // …) are subagents of a parent conversation and stay out of the browse list,
+                // matching OpenCode / Hermes / ZCode.
+                if summary?.isSubagent == true { continue }
                 let mtime = [fileMtime, summary?.lastModified].compactMap { $0 }.max() ?? fileMtime
                 guard now.timeIntervalSince(mtime) < window else { continue }
                 seen.insert(id)

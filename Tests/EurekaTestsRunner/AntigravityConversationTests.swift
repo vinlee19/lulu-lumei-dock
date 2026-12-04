@@ -212,4 +212,97 @@ func antigravityConversationTests(_ t: TestRunner) {
         try expectEqual(load(ideId).messages.map(\.role), [.user, .assistant])
         try expectEqual(load(emptyId).messages.map(\.role), [.toolNote])
     }
+
+    t.test("跳过子代理会话（parent_conversation_id / nesting_depth / conversation_parents）并忽略空 -wal 时间戳") {
+        let home = try AgyHome()
+        defer { try? FileManager.default.removeItem(at: home.base) }
+
+        let parentId = "11111111-0000-4000-8000-000000000010"
+        let subByParentCol = "22222222-0000-4000-8000-000000000020"
+        let subByDepthOnly = "33333333-0000-4000-8000-000000000030"
+        let subByParentsTable = "44444444-0000-4000-8000-000000000040"
+
+        // Full schema matching Antigravity's real conversation_summaries.db (with parent_conversation_id,
+        // nesting_depth, agent_name, and conversation_parents).
+        let ideDB = try SQLiteDB(path: home.summaryDB(home.ide).path)
+        try ideDB.execute("PRAGMA journal_mode=WAL")
+        try ideDB.execute("""
+        CREATE TABLE conversation_summaries (
+            conversation_id text PRIMARY KEY,
+            title text NOT NULL DEFAULT '',
+            preview text NOT NULL DEFAULT '',
+            step_count integer NOT NULL DEFAULT 0,
+            last_modified_time datetime NOT NULL,
+            workspace_uris text NOT NULL,
+            agent_name text NOT NULL DEFAULT '',
+            parent_conversation_id text NOT NULL DEFAULT '',
+            nesting_depth integer NOT NULL DEFAULT 0
+        )
+        """)
+        try ideDB.execute("""
+        CREATE TABLE conversation_parents (
+            conversation_id TEXT PRIMARY KEY,
+            parent_id TEXT NOT NULL
+        ) WITHOUT ROWID
+        """)
+        try ideDB.run("""
+        INSERT INTO conversation_summaries
+            (conversation_id, title, preview, step_count, last_modified_time, workspace_uris,
+             agent_name, parent_conversation_id, nesting_depth)
+        VALUES
+            (?, 'Main Session', '', 42, '2026-11-28 04:00:00.000000+00:00', '["file:///repo"]', '', '', 0),
+            (?, '', '', 124, '2026-11-28 04:30:00.000000+00:00', '["file:///repo"]', 'browser', ?, 1),
+            (?, '', '', 18, '2026-11-28 04:35:00.000000+00:00', '["file:///repo"]', 'research', '', 1)
+        """, [.text(parentId), .text(subByParentCol), .text(parentId), .text(subByDepthOnly)])
+        try ideDB.run(
+            "INSERT INTO conversation_parents (conversation_id, parent_id) VALUES (?, ?)",
+            [.text(subByParentsTable), .text(parentId)])
+
+        let now = Date()
+        let tenDaysAgo = now.addingTimeInterval(-10 * 86400)
+        for id in [parentId, subByParentCol, subByDepthOnly, subByParentsTable] {
+            let file = home.ideConversations.appendingPathComponent("\(id).db")
+            try home.touch(file)
+            try FileManager.default.setAttributes(
+                [.modificationDate: tenDaysAgo], ofItemAtPath: file.path)
+            // Empty 0-byte -wal with a brand-new timestamp must not bump the session's activity time
+            let emptyWal = URL(fileURLWithPath: file.path + "-wal")
+            try Data().write(to: emptyWal)
+            try FileManager.default.setAttributes(
+                [.modificationDate: now], ofItemAtPath: emptyWal.path)
+        }
+
+        let catalog = AntigravityConversationCatalog(databases: { [home.summaryDB(home.ide)] })
+        let summaries = catalog.summaries()
+        try expectEqual(summaries[parentId]?.isSubagent, false)
+        try expectEqual(summaries[subByParentCol]?.isSubagent, true)
+        try expectEqual(summaries[subByParentCol]?.parentId, parentId)
+        try expectEqual(summaries[subByParentCol]?.agentName, "browser")
+        try expectEqual(summaries[subByDepthOnly]?.isSubagent, true)
+        try expectEqual(summaries[subByParentsTable]?.isSubagent, true)
+
+        let sessions = AntigravitySessionIndexer.index(
+            conversationsRoot: home.cliConversations,
+            ideConversationsRoot: home.ideConversations,
+            catalog: catalog,
+            window: 365 * 86400,
+            now: now)
+        try expectEqual(sessions.map(\.id), [parentId],
+                        "only the top-level conversation should be indexed: \(sessions.map(\.id))")
+        try expect(
+            now.timeIntervalSince(sessions[0].lastActiveAt) > 3600,
+            "0-byte -wal mtime must not override the real conversation timestamp")
+
+        // AntigravityActivityTailer must also ignore subagents when given a catalog
+        var tailerEvents: [TaskEvent] = []
+        let tailer = AntigravityActivityTailer(
+            conversationsRoot: home.ideConversations,
+            catalog: catalog,
+            runningWindow: 45, idleThreshold: 45
+        ) { event, _ in tailerEvents.append(event) }
+        tailer.scanOnce(now: now)
+        try expectEqual(tailerEvents.map(\.sessionId), [parentId],
+                        "activity tailer should skip subagent conversations")
+        _ = ideDB
+    }
 }

@@ -65,6 +65,32 @@ func antigravityPathsTests(_ t: TestRunner) {
         try expectEqual(frag, "/Users/me/frag")
         try expect(frag?.unicodeScalars.allSatisfy { $0.value >= 0x20 } == true, "不得含控制字符")
     }
+
+    t.test("newestMtime：忽略 0 字节空 -wal，仅采纳非空 -wal 的新时间戳") {
+        let base = agTemp("mtime")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let oldDate = Date(timeIntervalSince1970: 1_760_000_000)
+        let newDate = Date(timeIntervalSince1970: 1_760_100_000)
+        let db = base.appendingPathComponent("s.db")
+        let wal = URL(fileURLWithPath: db.path + "-wal")
+        try makeConversationDB(at: db, cwdURI: "file:///Users/me/p", mtime: oldDate)
+
+        // Empty 0-byte -wal touched later must be ignored
+        try Data().write(to: wal)
+        try FileManager.default.setAttributes([.modificationDate: newDate], ofItemAtPath: wal.path)
+        let withEmptyWal = AntigravityPaths.newestMtime(dbURL: db)
+        try expect(withEmptyWal != nil && abs(withEmptyWal!.timeIntervalSince(oldDate)) < 1,
+                   "0-byte -wal should not override db mtime")
+
+        // Non-empty -wal with newer timestamp must be used
+        try Data([0x01, 0x02, 0x03]).write(to: wal)
+        try FileManager.default.setAttributes([.modificationDate: newDate], ofItemAtPath: wal.path)
+        let withRealWal = AntigravityPaths.newestMtime(dbURL: db)
+        try expect(withRealWal != nil && abs(withRealWal!.timeIntervalSince(newDate)) < 1,
+                   "non-empty -wal should advance newestMtime")
+    }
 }
 
 func antigravitySessionIndexerTests(_ t: TestRunner) {

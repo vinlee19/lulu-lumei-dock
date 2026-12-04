@@ -6,6 +6,20 @@ this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Antigravity subagent conversations no longer flood the session list.**
+  Antigravity stores every spawned subagent (`browser`, `research`,
+  `image-generator`, …) as its own `<uuid>.db` file under `conversations/`, so
+  dozens of untitled child sessions appeared alongside (and above) top-level
+  conversations. `AntigravityConversationCatalog` now reads
+  `parent_conversation_id`, `nesting_depth`, `agent_name`, and
+  `conversation_parents`, and both `AntigravitySessionIndexer` and
+  `AntigravityActivityTailer` skip child subagent sessions (matching OpenCode,
+  Hermes, and ZCode). `AntigravityPaths.newestMtime` also ignores empty 0-byte
+  `-wal` files so checkpointed historical conversations keep their true last
+  active time.
+
 ## [0.47.0] - 2026-11-28
 
 ### Added

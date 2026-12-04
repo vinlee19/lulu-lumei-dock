@@ -153,13 +153,17 @@ public enum AntigravityPaths {
         return nil
     }
 
-    /// Session last-active time = the newer of the `.db` and `.db-wal` mtimes
+    /// Session last-active time = the newer of `.db` (or `.pb`) and a non-empty `-wal` sibling.
+    /// SQLite creates or truncates a 0-byte `-wal` file whenever a WAL-mode database is opened or
+    /// checkpointed, stamping it with the current time without writing any frames; ignoring empty
+    /// `-wal` files keeps historical conversations at their real activity time.
     public static func newestMtime(dbURL: URL) -> Date? {
-        var newest: Date?
-        for path in [dbURL.path, dbURL.path + "-wal"] {
-            guard let m = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate])
-                as? Date else { continue }
-            if newest == nil || m > newest! { newest = m }
+        let fm = FileManager.default
+        var newest = (try? fm.attributesOfItem(atPath: dbURL.path)[.modificationDate]) as? Date
+        if let walAttrs = try? fm.attributesOfItem(atPath: dbURL.path + "-wal"),
+           let walSize = (walAttrs[.size] as? NSNumber)?.uint64Value, walSize > 0,
+           let walMtime = walAttrs[.modificationDate] as? Date {
+            if newest == nil || walMtime > newest! { newest = walMtime }
         }
         return newest
     }

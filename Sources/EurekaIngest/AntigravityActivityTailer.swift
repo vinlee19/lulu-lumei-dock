@@ -11,6 +11,7 @@ public final class AntigravityActivityTailer {
     public typealias Handler = (TaskEvent, _ isStale: Bool) -> Void
 
     private let conversationsRoot: URL
+    private let catalog: AntigravityConversationCatalog?
     private let runningWindow: TimeInterval   // max age of a first sighting / write that still counts as running
     private let idleThreshold: TimeInterval   // how long a silence ends the turn
     private let handler: Handler
@@ -29,11 +30,13 @@ public final class AntigravityActivityTailer {
 
     public init(
         conversationsRoot: URL = AntigravityPaths.conversationsRoot(),
+        catalog: AntigravityConversationCatalog? = nil,
         runningWindow: TimeInterval = 45,
         idleThreshold: TimeInterval = 45,
         handler: @escaping Handler
     ) {
         self.conversationsRoot = conversationsRoot
+        self.catalog = catalog
         self.runningWindow = runningWindow
         self.idleThreshold = idleThreshold
         self.handler = handler
@@ -61,10 +64,13 @@ public final class AntigravityActivityTailer {
     public func scanOnce(now: Date = Date()) {
         HealthRegistry.shared.beat(Self.healthName)
         let fm = FileManager.default
+        let summaries = catalog?.summaries()
         let files = (try? fm.contentsOfDirectory(
             at: conversationsRoot, includingPropertiesForKeys: nil)) ?? []
         for db in files where db.pathExtension == "db" {
             let uuid = db.deletingPathExtension().lastPathComponent
+            // Skip child subagent conversations so they never surface as standalone island tasks
+            if summaries?[uuid]?.isSubagent == true { continue }
             guard let mtime = AntigravityPaths.newestMtime(dbURL: db) else { continue }
             inspect(uuid: uuid, dbURL: db, mtime: mtime, now: now)
         }

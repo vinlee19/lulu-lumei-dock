@@ -20,6 +20,40 @@ public final class AntigravityConversationCatalog: @unchecked Sendable {
         public var stepCount: Int
         public var lastModified: Date?
         public var cwd: String?
+        /// Parent conversation id for child subagents (browser / research / image-generator / …);
+        /// nil for top-level user conversations.
+        public var parentId: String?
+        /// Conversation nesting depth (`0` = top-level, `>= 1` = spawned subagent).
+        public var nestingDepth: Int
+        /// Subagent role name when spawned as a child (e.g. `browser`, `research`).
+        public var agentName: String?
+
+        public init(
+            id: String,
+            title: String?,
+            preview: String?,
+            stepCount: Int,
+            lastModified: Date?,
+            cwd: String?,
+            parentId: String? = nil,
+            nestingDepth: Int = 0,
+            agentName: String? = nil
+        ) {
+            self.id = id
+            self.title = title
+            self.preview = preview
+            self.stepCount = stepCount
+            self.lastModified = lastModified
+            self.cwd = cwd
+            self.parentId = parentId
+            self.nestingDepth = nestingDepth
+            self.agentName = agentName
+        }
+
+        /// True when Antigravity recorded this conversation as a spawned child subagent.
+        public var isSubagent: Bool {
+            !(parentId ?? "").isEmpty || nestingDepth > 0
+        }
 
         /// Title, else the first line of the first prompt (clipped)
         public var displayName: String? {
@@ -107,27 +141,64 @@ public final class AntigravityConversationCatalog: @unchecked Sendable {
         merged.stepCount = max(merged.stepCount, new.stepCount)
         merged.lastModified = [merged.lastModified, new.lastModified].compactMap { $0 }.max()
         if merged.cwd == nil { merged.cwd = new.cwd }
+        if merged.parentId?.isEmpty ?? true { merged.parentId = new.parentId }
+        merged.nestingDepth = max(merged.nestingDepth, new.nestingDepth)
+        if merged.agentName?.isEmpty ?? true { merged.agentName = new.agentName }
         return merged
     }
 
     static func readSummaries(_ db: SQLiteDB) throws -> [Summary] {
-        guard db.tableExists("conversation_summaries") else { return [] }
-        // last_modified_time is text like "2026-11-25 10:28:38.222336+00:00"; julianday parses it
-        // (unset rows hold year 0001, filtered below)
-        return try db.query("""
-        SELECT conversation_id, title, preview, step_count,
-               (julianday(last_modified_time) - 2440587.5) * 86400.0, workspace_uris
-        FROM conversation_summaries
-        """) { row in
-            let seconds = row.real(4)
-            return Summary(
-                id: row.text(0) ?? "",
-                title: row.text(1).flatMap { $0.isEmpty ? nil : $0 },
-                preview: row.text(2).flatMap { $0.isEmpty ? nil : $0 },
-                stepCount: Int(row.int(3)),
-                lastModified: seconds > 1_000_000_000 ? Date(timeIntervalSince1970: seconds) : nil,
-                cwd: firstWorkspacePath(row.text(5)))
-        }.filter { !$0.id.isEmpty }
+        var byId: [String: Summary] = [:]
+        if db.tableExists("conversation_summaries") {
+            let columns = Set(
+                (try? db.query("PRAGMA table_info(conversation_summaries)") { $0.text(1) ?? "" })
+                    ?? [])
+            let parentExpr = columns.contains("parent_conversation_id")
+                ? "parent_conversation_id" : "''"
+            let depthExpr = columns.contains("nesting_depth") ? "nesting_depth" : "0"
+            let agentExpr = columns.contains("agent_name") ? "agent_name" : "''"
+            // last_modified_time is text like "2026-11-25 10:28:38.222336+00:00"; julianday parses it
+            // (unset rows hold year 0001, filtered below)
+            let rows = try db.query("""
+            SELECT conversation_id, title, preview, step_count,
+                   (julianday(last_modified_time) - 2440587.5) * 86400.0, workspace_uris,
+                   \(parentExpr), \(depthExpr), \(agentExpr)
+            FROM conversation_summaries
+            """) { row in
+                let seconds = row.real(4)
+                return Summary(
+                    id: row.text(0) ?? "",
+                    title: row.text(1).flatMap { $0.isEmpty ? nil : $0 },
+                    preview: row.text(2).flatMap { $0.isEmpty ? nil : $0 },
+                    stepCount: Int(row.int(3)),
+                    lastModified: seconds > 1_000_000_000 ? Date(timeIntervalSince1970: seconds) : nil,
+                    cwd: firstWorkspacePath(row.text(5)),
+                    parentId: row.text(6).flatMap { $0.isEmpty ? nil : $0 },
+                    nestingDepth: Int(row.int(7)),
+                    agentName: row.text(8).flatMap { $0.isEmpty ? nil : $0 })
+            }
+            for summary in rows where !summary.id.isEmpty {
+                byId[summary.id] = summary
+            }
+        }
+        // Fallback: Antigravity also defines a `conversation_parents(conversation_id, parent_id)`
+        // lookup table; merge any parent links recorded there as well.
+        if db.tableExists("conversation_parents") {
+            let edges = (try? db.query("SELECT conversation_id, parent_id FROM conversation_parents") {
+                (id: $0.text(0) ?? "", parentId: $0.text(1) ?? "")
+            }) ?? []
+            for edge in edges where !edge.id.isEmpty && !edge.parentId.isEmpty {
+                if var existing = byId[edge.id] {
+                    if existing.parentId?.isEmpty ?? true { existing.parentId = edge.parentId }
+                    byId[edge.id] = existing
+                } else {
+                    byId[edge.id] = Summary(
+                        id: edge.id, title: nil, preview: nil, stepCount: 0,
+                        lastModified: nil, cwd: nil, parentId: edge.parentId, nestingDepth: 1)
+                }
+            }
+        }
+        return Array(byId.values)
     }
 
     /// `["file:///Users/me/repo", …]` → `/Users/me/repo`

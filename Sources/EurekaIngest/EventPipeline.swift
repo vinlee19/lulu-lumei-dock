@@ -109,7 +109,8 @@ public final class EventPipeline {
         // antigravity content is protobuf; judge running/idle only from writes to
         // conversations/<uuid>.db
         antigravityTailer = AntigravityActivityTailer(
-            conversationsRoot: antigravityConversationsRoot) {
+            conversationsRoot: antigravityConversationsRoot,
+            catalog: .shared) {
             [weak self] event, isStale in
             self?.ingest(event, isStale: isStale)
         }
